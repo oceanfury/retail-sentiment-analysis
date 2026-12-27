@@ -94,19 +94,6 @@
         .neg { color: #52c41a; }
         .neu { color: #888; }
 
-        /* 信号标签 */
-        .signal-tag {
-            display: inline-block;
-            padding: 3px 10px;
-            border-radius: 4px;
-            font-size: 12px;
-            font-weight: bold;
-        }
-        .sig-bullish { background: #f6ffed; color: #52c41a; }
-        .sig-bearish { background: #fff1f0; color: #f5222d; }
-        .sig-neutral { background: #fafafa; color: #8c8c8c; }
-        .sig-warning { background: #fff7e6; color: #fa8c16; }
-
         table {
             width: 100%;
             border-collapse: collapse;
@@ -125,22 +112,6 @@
         }
         td.stock-name { text-align: left; font-weight: bold; }
 
-        .analysis-card {
-            background: white;
-            border-radius: 12px;
-            padding: 20px;
-            margin-bottom: 12px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-            border-left: 4px solid #1890ff;
-        }
-        .analysis-card.bearish { border-left-color: #52c41a; }
-        .analysis-card.bullish { border-left-color: #f5222d; }
-        .analysis-card.warning { border-left-color: #fa8c16; }
-        .analysis-card h4 { font-size: 16px; margin-bottom: 8px; }
-        .analysis-card .stock-tags { margin-bottom: 8px; }
-        .analysis-card p { font-size: 14px; color: #555; }
-        .analysis-card .signal { margin-top: 8px; font-size: 13px; color: #999; }
-
         .footer {
             text-align: center;
             padding: 20px;
@@ -155,9 +126,18 @@
         <img class="header-logo" src="logo_hunshifan_v4.jpg" alt="logo">
         <div class="header-text">
             <h1>混市FAN自选股情绪报告</h1>
-            <div class="subtitle">自选股情绪分析（雪球 / 股吧），与全市场情绪报告分开生成</div>
+            <div class="subtitle">自选股情绪分析（雪球 / 股吧）</div>
             <div class="meta">数据日期：{{ date }} | 生成时间：{{ generated_at }}</div>
         </div>
+    </div>
+
+    <!-- ① 股吧总体热度（东方财富APP UV指数） -->
+    <div class="section">
+        <div class="section-title">🔥 股吧总体热度（东方财富APP UV指数）</div>
+        <div id="overall-heat-chart" style="width:100%;height:320px;"></div>
+        <p style="font-size:12px;color:#999;margin-top:8px;">
+            数据来源 apppc.com 东方财富APP UV 指数。实线为真实值；灰色虚线为临时估算值（最近一周均值，真实值公布后自动回填）。
+        </p>
     </div>
 
     {# 单只自选股条目：点击展开历史趋势图。platform 用于给两段的 DOM id 加前缀，避免撞车。 #}
@@ -165,10 +145,13 @@
     <div class="watchlist-item">
         <div class="watchlist-header" onclick="toggleWl('{{ platform }}', {{ idx }})">
             <div style="display:flex;align-items:center;gap:16px;">
-                <span style="font-size:18px;">{{ w.cycle_emoji }}</span>
                 <div>
                     <span class="wl-name">{{ w.stock_name }}</span>
                     <span class="wl-code">{{ w.stock_code }}</span>
+                    {% if w.collect_status and w.collect_status != 'ok' %}
+                    <div style="font-size:11px;color:#fa8c16;margin-top:2px;"
+                         title="该股票数据不完整，当日情绪指标仅供参考">{{ w.collect_status_text }}</div>
+                    {% endif %}
                 </div>
             </div>
             <div style="display:flex;gap:20px;align-items:center;">
@@ -188,7 +171,7 @@
                 </div>
                 <div class="wl-cell">
                     <div class="label">热度</div>
-                    {# 补采日没有实时人气排名，热度是空的——给「—」而不是 0.0 #}
+                    {# 补采日/排名抓取失败时没有实时人气排名，热度是空的——给「—」而不是 0.0 #}
                     <div class="value" style="color:#fa8c16;">{{ "—" if w.heat_unavailable else "%.1f"|format(w.heat_score) }}</div>
                 </div>
                 <div class="wl-cell">
@@ -203,20 +186,11 @@
                         <span class="neu">{{ w.neutral_count }}</span>
                     </div>
                 </div>
-                <div class="wl-cell">
-                    <div class="label">阶段</div>
-                    <div class="value" style="font-size:13px;">{{ w.cycle_name }}</div>
-                    {% if w.collect_status and w.collect_status != 'ok' %}
-                    <div style="font-size:11px;color:#fa8c16;margin-top:2px;"
-                         title="该股票数据不完整，当日情绪指标仅供参考">{{ w.collect_status_text }}</div>
-                    {% endif %}
-                </div>
                 <span class="toggle-icon" id="wl-icon-{{ platform }}-{{ idx }}" style="color:#999;font-size:14px;">▶</span>
             </div>
         </div>
         <div class="watchlist-body" id="wl-body-{{ platform }}-{{ idx }}"
              style="display:none;padding:16px;border-top:1px solid #e8e8e8;">
-            <p style="font-size:13px;color:#666;margin-bottom:12px;">{{ w.cycle_signal }}</p>
             <p style="margin-bottom:8px;">
                 {% set pure_code = w.stock_code|replace('SH','')|replace('SZ','')|replace('BJ','') %}
                 {% if platform == 'guba' %}
@@ -225,7 +199,7 @@
                 <a href="https://xueqiu.com/S/{{ 'SH' if pure_code[:1] == '6' else 'SZ' }}{{ pure_code }}" target="_blank" style="font-size:13px;color:#1890ff;text-decoration:none;">🌐 查看雪球讨论 →</a>
                 {% endif %}
             </p>
-            <div id="wl-chart-{{ platform }}-{{ idx }}" style="width:100%;height:300px;"></div>
+            <div id="wl-chart-{{ platform }}-{{ idx }}" style="width:100%;height:380px;"></div>
         </div>
     </div>
     {% endmacro %}
@@ -250,61 +224,15 @@
     </div>
     {% endmacro %}
 
-    <!-- ① 雪球自选股 -->
+    <!-- ② 雪球自选股 -->
     {{ watchlist_section('xueqiu', '❄️ 雪球自选股情绪', xueqiu_watchlist) }}
 
-    <!-- ② 股吧自选股 -->
+    <!-- ③ 股吧自选股 -->
     {{ watchlist_section('guba', '📊 股吧自选股情绪', guba_watchlist) }}
-
-    <!-- ③ 操作建议 -->
-    {% if suggestions %}
-    <div class="section">
-        <div class="section-title">🎯 明日操作建议</div>
-        <table>
-            <thead>
-                <tr>
-                    <th>股票</th>
-                    <th>方向</th>
-                    <th>建议</th>
-                    <th>理由</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for s in suggestions %}
-                <tr>
-                    <td class="stock-name">{{ s.stock_name }}</td>
-                    <td><span class="signal-tag {{ s.signal_class }}">{{ s.direction }}</span></td>
-                    <td>{{ s.action }}</td>
-                    <td style="text-align:left; font-size:13px; color:#555;">{{ s.reason }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endif %}
-
-    <!-- ④ 关键发现 -->
-    {% if insights %}
-    <div class="section">
-        <div class="section-title">🔍 关键发现</div>
-        {% for insight in insights %}
-        <div class="analysis-card {{ insight.card_class }}">
-            <h4>{{ insight.title }}</h4>
-            <div class="stock-tags">
-                {% for stock in insight.stocks %}
-                <span class="signal-tag sig-neutral" style="margin-right:6px;">{{ stock }}</span>
-                {% endfor %}
-            </div>
-            <p>{{ insight.analysis }}</p>
-            <div class="signal">{{ insight.signal }}</div>
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
 
     <div class="footer">
         <p>混市FAN散户情绪分析系统 | 本报告基于股吧和雪球双平台的自选股数据自动生成</p>
-        <p>情绪指数：>70偏多，&lt;30偏空，45-55中性 | 热度：排名/互动量归一化0-100 | 仅供参考，不构成投资建议</p>
+        <p>情绪指数：>70偏多，&lt;30偏空，45-55中性 | 热度：股吧人气排名、雪球互动量+关注量归一化0-100 | 仅供参考，不构成投资建议</p>
     </div>
 </div>
 
@@ -316,7 +244,9 @@
         xueqiu: {{ xueqiu_watchlist|tojson }},
         guba: {{ guba_watchlist|tojson }}
     };
+    var OVERALL_HEAT = {{ overall_heat|tojson }};
     var wlCharts = {};
+    var overallHeatChart = null;
 
     var CHART_FALLBACK_HTML = '<div style="display:flex;align-items:center;justify-content:center;'
         + 'height:100%;color:#999;font-size:13px;">图表库加载失败，请确认 echarts.min.js 与报告在同一目录</div>';
@@ -328,6 +258,32 @@
 
     if (!HAS_ECHARTS) {
         document.querySelectorAll('[id^="wl-chart-"]').forEach(function(el) { chartFallback(el.id); });
+        chartFallback('overall-heat-chart');
+    } else {
+        // 股吧总体热度折线图：页面加载即渲染
+        var ohEl = document.getElementById('overall-heat-chart');
+        if (ohEl) {
+            overallHeatChart = echarts.init(ohEl);
+            overallHeatChart.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['真实值', '临时估算值'], top: 5 },
+                grid: { left: 50, right: 30, top: 40, bottom: 40 },
+                xAxis: { type: 'category', data: OVERALL_HEAT.dates },
+                yAxis: { type: 'value', min: 0, max: 100, interval: 25, name: '热度' },
+                series: [
+                    {
+                        name: '真实值', type: 'line', smooth: true, connectNulls: false,
+                        data: OVERALL_HEAT.real,
+                        itemStyle: { color: '#fa8c16' }, lineStyle: { width: 2 }
+                    },
+                    {
+                        name: '临时估算值', type: 'line', smooth: true, connectNulls: false,
+                        data: OVERALL_HEAT.provisional,
+                        itemStyle: { color: '#bbb' }, lineStyle: { width: 2, type: 'dashed' }
+                    }
+                ]
+            });
+        }
     }
 
     // 展开/折叠单只自选股的历史趋势图。platform 区分雪球段与股吧段。
@@ -346,18 +302,46 @@
                     var w = WL_DATA[platform] && WL_DATA[platform][idx - 1];
                     if (!el || !w) return;
                     var chart = echarts.init(el);
-                    chart.setOption({
-                        tooltip: { trigger: 'axis' },
-                        legend: { data: ['情绪指数', '热度指数', '分歧度(%)'], top: 5 },
-                        grid: { left: 50, right: 30, top: 40, bottom: 30 },
-                        xAxis: { type: 'category', data: w.history_dates },
-                        yAxis: { type: 'value', min: 0, max: 100 },
-                        series: [
-                            { name: '情绪指数', type: 'line', smooth: true, data: w.history_sentiment, itemStyle: { color: '#1890ff' }, areaStyle: { opacity: 0.1 } },
-                            { name: '热度指数', type: 'line', smooth: true, data: w.history_heat, itemStyle: { color: '#fa8c16' } },
-                            { name: '分歧度(%)', type: 'line', smooth: true, data: w.history_divergence, itemStyle: { color: '#722ed1' } }
-                        ]
-                    });
+                    var hasKline = (w.kline_ohlc && w.kline_ohlc.some(function(x){ return x !== null; }));
+                    var legendData = ['情绪指数', '热度指数', '分歧度(%)'];
+                    if (hasKline) legendData = legendData.concat(['K线', '成交量']);
+                    var option = {
+                        tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+                        legend: { data: legendData, top: 5 }
+                    };
+                    if (hasKline) {
+                        option.axisPointer = { link: [{ xAxisIndex: 'all' }] };
+                        option.grid = [
+                            { left: 55, right: 55, top: 40, height: '56%' },
+                            { left: 55, right: 55, top: '74%', height: '14%' }
+                        ];
+                        option.xAxis = [
+                            { type: 'category', data: w.history_dates, gridIndex: 0, boundaryGap: true },
+                            { type: 'category', data: w.history_dates, gridIndex: 1, boundaryGap: true, axisLabel: { show: false } }
+                        ];
+                        option.yAxis = [
+                            { type: 'value', min: 0, max: 100, interval: 25, gridIndex: 0 },
+                            { type: 'value', scale: true, gridIndex: 0, position: 'right', splitLine: { show: false } },
+                            { type: 'value', gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false } }
+                        ];
+                        option.series = [
+                            { name: '情绪指数', type: 'line', xAxisIndex: 0, yAxisIndex: 0, smooth: true, connectNulls: false, data: w.history_sentiment, itemStyle: { color: '#1890ff' }, areaStyle: { opacity: 0.1 } },
+                            { name: '热度指数', type: 'line', xAxisIndex: 0, yAxisIndex: 0, smooth: true, connectNulls: false, data: w.history_heat, itemStyle: { color: '#fa8c16' } },
+                            { name: '分歧度(%)', type: 'line', xAxisIndex: 0, yAxisIndex: 0, smooth: true, connectNulls: false, data: w.history_divergence, itemStyle: { color: '#722ed1' } },
+                            { name: 'K线', type: 'candlestick', xAxisIndex: 0, yAxisIndex: 1, data: w.kline_ohlc, itemStyle: { color: '#eb5454', color0: '#47b262', borderColor: '#eb5454', borderColor0: '#47b262' } },
+                            { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 2, data: w.kline_volume }
+                        ];
+                    } else {
+                        option.grid = { left: 50, right: 30, top: 40, bottom: 30 };
+                        option.xAxis = { type: 'category', data: w.history_dates };
+                        option.yAxis = { type: 'value', min: 0, max: 100, interval: 25 };
+                        option.series = [
+                            { name: '情绪指数', type: 'line', smooth: true, connectNulls: false, data: w.history_sentiment, itemStyle: { color: '#1890ff' }, areaStyle: { opacity: 0.1 } },
+                            { name: '热度指数', type: 'line', smooth: true, connectNulls: false, data: w.history_heat, itemStyle: { color: '#fa8c16' } },
+                            { name: '分歧度(%)', type: 'line', smooth: true, connectNulls: false, data: w.history_divergence, itemStyle: { color: '#722ed1' } }
+                        ];
+                    }
+                    chart.setOption(option);
                     wlCharts[key] = chart;
                 }, 50);
             } else {
@@ -370,6 +354,7 @@
     }
 
     window.addEventListener('resize', function() {
+        if (overallHeatChart) overallHeatChart.resize();
         Object.keys(wlCharts).forEach(function(k) { wlCharts[k].resize(); });
     });
 </script>

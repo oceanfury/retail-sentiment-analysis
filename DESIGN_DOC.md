@@ -1,6 +1,10 @@
 # 散户情绪分析系统 — 详细设计文档
 
-> **版本**：v1.4 | **更新日期**：2026-09-07 | **适用项目**：Retail\_sentiment
+> **版本**：v1.5 | **更新日期**：2026-12-27 | **适用项目**：Retail\_sentiment
+
+> v1.5 变更：移除市场链路（热门股票榜单、市场级帖子采集、市场报告）、多维周期状态模型、
+> 「明日操作建议 / 关键发现」两块 LLM 生成内容。系统收敛为**只采集自选股、只出一份自选股情绪报告**，
+> 并新增「股吧总体热度折线图」（东方财富APP UV 指数）置于报告开头。
 
 ***
 
@@ -12,14 +16,13 @@
 4. [数据采集模块](#4-数据采集模块)
 5. [情绪分析引擎](#5-情绪分析引擎)
 6. [指标计算逻辑](#6-指标计算逻辑)
-7. [多维周期状态模型](#7-多维周期状态模型)
-8. [数据存储模块](#8-数据存储模块)
-9. [报告生成模块](#9-报告生成模块)
-10. [自选股模块](#10-自选股模块)
-11. [历史趋势模块](#11-历史趋势模块)
-12. [配置参数速查](#12-配置参数速查)
-13. [阈值与常量速查](#13-阈值与常量速查)
-14. [定时执行模块](#14-定时执行模块)
+7. [数据存储模块](#7-数据存储模块)
+8. [报告生成模块](#8-报告生成模块)
+9. [自选股模块](#9-自选股模块)
+10. [历史趋势模块](#10-历史趋势模块)
+11. [配置参数速查](#11-配置参数速查)
+12. [阈值与常量速查](#12-阈值与常量速查)
+13. [定时执行模块](#13-定时执行模块)
 
 ***
 
@@ -27,23 +30,26 @@
 
 ### 1.1 目标
 
-采集东方财富股吧和雪球两大散户聚集平台的讨论数据，对热门股使用词典法、自选股使用 Deepseek 大模型进行情绪分析，计算个股情绪指数、热度评分和分歧度，最终生成可视化 HTML 日报，辅助判断散户情绪走向。
+采集东方财富股吧和雪球两大散户聚集平台的自选股讨论数据，用 Deepseek 大模型进行情绪分析，
+计算每只自选股的情绪指数、热度评分和分歧度，最终生成一份自选股情绪报告（开头为股吧总体热度折线图），
+辅助判断散户情绪走向。
 
 ### 1.2 核心特点
 
-- **双平台独立**：股吧和雪球分别采集、独立计算、分别生成报告
+- **双平台独立**：股吧和雪球分别采集、独立计算
 
-- **双引擎情绪分析**：热门股使用词典法（速度快），自选股使用 Deepseek 大模型（语义准）
+- **大模型情绪分析**：自选股使用 Deepseek 大模型（语义准），未配置 API Key 时回退词典法
 
 - **当日帖子过滤**：只分析当天发布的帖子，避免历史数据干扰
 
 - **增量采集**：支持一天内多次运行，帖子自动去重合并
 
-- **自选股监控**：独立配置关注股票，平台隔离计算，大模型分析情绪
+- **三类热度**：
+  - 股吧个股热度 = 人气排名对数缩放（排名缺失时记为「不可用」）
+  - 雪球个股热度 = 互动量 70% + 关注量 30%（对数缩放）
+  - 股吧总体热度 = 东方财富APP UV 指数归一化（apppc.com），报告开头画折线图
 
-- **自选股情绪报告**：股吧/雪球市场报告 + 自选股报告，后者由 LLM 生成操作建议和关键发现
-
-- **历史趋势**：90天滚动存储，ECharts 趋势图展示
+- **历史趋势**：自选股按 `{stock_code}_{source}` 180 天滚动存储，折叠趋势图展示
 
 ***
 
@@ -51,8 +57,8 @@
 
 ```
 Retail_sentiment/
-├── main.py                     # 主入口，编排全流程
-├── migrate_split_watchlist.py  # 一次性迁移：拆分自选股与市场数据文件（幂等）
+├── main.py                     # 主入口，编排自选股全流程
+├── migrate_split_watchlist.py  # 一次性迁移：拆分自选股与市场数据文件（幂等，遗留）
 ├── run_daily.ps1                # 定时运行脚本（交易日历判断 + 日志记录）
 ├── manage_schedule.ps1          # 计划任务管理（创建/删除/查看/测试）
 ├── config/
@@ -63,23 +69,21 @@ Retail_sentiment/
 │   ├── holidays.json           # A股休市日配置（节假日 + 调休补班日）
 │   └── sentiment_dict.json     # 情感词典
 ├── collectors/
-│   ├── hot_stocks.py           # 热门股票列表获取（股吧人气榜）
-│   ├── guba_crawler.py         # 股吧帖子采集
+│   ├── guba_crawler.py         # 股吧帖子采集（含人气排名）
 │   ├── xueqiu_crawler.py       # 雪球帖子采集
-│   ├── market_heat.py          # 东方财富APP UV指数采集
+│   ├── market_heat.py          # 东方财富APP UV指数采集（股吧总体热度）
+│   ├── kline_fetcher.py        # 腾讯财经日K线采集（前复权，K线+成交量副图）
 │   └── price_fetcher.py        # 腾讯财经API股价获取（补充缺失股价）
 ├── analysis/
-│   ├── sentiment.py            # 情绪分析引擎（词典法，热门股用）
+│   ├── sentiment.py            # 情绪分析引擎（词典法，LLM未配置时兜底）
 │   ├── llm_sentiment.py        # Deepseek 大模型情绪分析（自选股用）
-│   ├── metrics.py              # 指标计算（个股/市场级）
-│   └── cycle_model.py          # 多维周期状态模型
+│   └── metrics.py              # 指标计算（个股）
 ├── storage/
-│   └── data_store.py           # 数据读写（JSON/CSV/历史快照）
+│   └── data_store.py           # 数据读写（JSON / 自选股历史 / 大盘热度）
 ├── report/
-│   ├── report_generator.py     # 报告渲染（市场报告 + 自选股报告）
+│   ├── report_generator.py     # 报告渲染（自选股报告）
 │   └── templates/
-│       ├── report.html         # 市场整体报告模板（股吧/雪球共用）
-│       ├── watchlist_report.html   # 自选股报告模板（雪球段 + 股吧段）
+│       ├── watchlist_report.html   # 自选股报告模板（总体热度折线图 + 雪球段 + 股吧段）
 │       ├── echarts.min.js      # ECharts 5.4.3（随报告分发，不走 CDN）
 │       └── logo_hunshifan_v4.jpg   # 报告 Logo
 ├── browsers/                   # Playwright Chromium（平台相关）
@@ -95,9 +99,9 @@ Retail_sentiment/
 | ------- | ----------------------------------------------- |
 | 数据采集    | Playwright（无头 Chromium）+ curl\_cffi（东方财富行情 API）+ 腾讯财经API（股价补充） |
 | HTML 解析 | BeautifulSoup4 + lxml                           |
-| 情绪分析    | 热门股：自建情感词典 + 规则匹配；自选股：Deepseek 大模型（批量并发）        |
+| 情绪分析    | Deepseek 大模型（批量并发），未配置时回退自建情感词典 + 规则匹配      |
 | 指标计算    | 纯 Python 加权/简单平均 + 对数缩放                         |
-| 数据存储    | JSON（主要）+ CSV（导出）                               |
+| 数据存储    | JSON                                            |
 | 报告渲染    | Jinja2 模板引擎 + ECharts 图表                        |
 
 ***
@@ -106,80 +110,55 @@ Retail_sentiment/
 
 ### 3.1 全量运行流程（`python main.py`）
 
-自选股链路与市场链路**互相独立**：各采各的、各存各的、各出一份报告。
-编排顺序上自选股必须排在前面（原因见 Step 2 注）。
+只有一条自选股链路。编排顺序：采集 → 刷大盘热度 → 补股价 → 出报告。
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  阶段 A: 自选股链路  collect_watchlist_data()          │
-│  ├─ 读 config/watchlist.json（不读热股榜）             │
-│  ├─ Step 1: 股吧自选股 → fetch_guba_posts(target_date=)│
+│  阶段 A: 采集  collect_watchlist_data()               │
+│  ├─ 读 config/watchlist.json                         │
+│  ├─ Step 1: 股吧自选股 → fetch_guba_posts(target_date=, fetch_rank=)│
 │  ├─ Step 2: 雪球自选股 → fetch_xueqiu_posts(target_date=)│
 │  ├─ Step 3: analyze_posts_with_llm() → Deepseek 大模型 │
 │  ├─ Step 4: 增量合并（load_raw_posts_json, source=*_wl）│
 │  ├─ Step 5: calculate_stock_metrics() → 个股指标       │
 │  └─ Step 6: 落盘                                      │
-│      ├─ {source}_wl_data_{date}.json  ← 只含自选股      │
+│      ├─ {source}_wl_data_{date}.json                  │
 │      ├─ {source}_wl_raw_posts_{date}.json             │
 │      └─ save_watchlist_history() → 趋势图数据源         │
 ├─────────────────────────────────────────────────────┤
-│  Stage A 报告: watchlist_report_{date}.html           │
-│  （LLM 生成操作建议/关键发现，规则引擎兜底）              │
+│  阶段 B: 刷新大盘热度  _refresh_market_heat()          │
+│  ├─ fetch_uv_history(90) → apppc.com UV 指数          │
+│  └─ save_market_heat() → market_heat.json（自我回填）  │
 ├─────────────────────────────────────────────────────┤
-│  阶段 B: 市场链路  collect_market_data()               │
-│  ├─ Step 1: 获取热门股票                              │
-│  │  ├─ 股吧人气榜 → get_hot_stocks_from_gainers()     │
-│  │  └─ 雪球热股榜 → get_hot_stocks_from_xueqiu()      │
-│  ├─ Step 2: 采集热门股帖子                            │
-│  │  （雪球自选股已在阶段 A 采完：其按 IP 限流，         │
-│  │    20 只热股足以耗尽配额，排队尾会成批丢数据）         │
-│  ├─ Step 3: 情绪分析（词典法，热门股用）                │
-│  ├─ Step 4: 采集市场热度（东方财富APP UV指数）          │
-│  ├─ Step 5: 指标计算（个股指标 / 市场概览 / 周期状态）    │
-│  └─ Step 6: 落盘                                      │
-│      ├─ {source}_data_{date}.json  ← 只含市场           │
-│      ├─ {source}_raw_posts_{date}.json / .csv          │
-│      └─ history.json（市场级历史快照）                  │
+│  阶段 C: 补股价  _fill_watchlist_prices()             │
+│  └─ 用雪球侧 / 腾讯API 补齐股吧自选股缺失的股价/涨跌幅    │
 ├─────────────────────────────────────────────────────┤
-│  Stage B 报告: guba_report_{date}.html                │
-│                xueqiu_report_{date}.html              │
+│  阶段 D: 出报告  generate_watchlist_report()          │
+│  └─ watchlist_report_{date}.html                      │
 └─────────────────────────────────────────────────────┘
 ```
 
-两条链路用不同的原始帖子文件与聚合文件，互不覆盖，因此可以单独跑、单独补采。
-`--watchlist-only` / `--market-only` 就是分别只走 A / B。
+`--collect-only` 只跑阶段 A（不刷新大盘热度、不补股价、不出报告）；
+`--report-only` 只跑阶段 C + D（从已保存数据出报告，不重新抓取）。
 
 ### 3.2 命令行参数
 
 | 参数                 | 默认值   | 说明                                                    |
 | ------------------ | ----- | ----------------------------------------------------- |
-| `-n / --count`     | 20    | 监控股票数量（市场链路）                                          |
 | `--guba-pages`     | 5     | 股吧每只股票抓取页数                                            |
 | `--xueqiu-count`   | 30    | 雪球每只股票目标帖子数上限                                         |
-| `--skip-guba`      | False | 跳过股吧采集（两条链路都生效）                                       |
-| `--skip-xueqiu`    | False | 跳过雪球采集（两条链路都生效）                                       |
+| `--skip-guba`      | False | 跳过股吧采集                                                |
+| `--skip-xueqiu`    | False | 跳过雪球采集                                                |
 | `--collect-only`   | False | 仅采集数据不生成报告                                            |
 | `--report-only`    | False | 仅从已保存数据生成报告                                           |
-| `--watchlist-only` | False | 只跑自选股链路（不采热股榜、不采大盘热度）                                 |
-| `--market-only`    | False | 只跑市场链路（不采自选股）                                         |
-| `--date`           | 当天    | 目标日期 YYYYMMDD。采集时=按该日期补采（只有自选股可回溯）；`--report-only` 时=读哪天的数据 |
-
-`--date` 与链路开关的交互：
-
-| 命令                                        | 行为                                       |
-| ----------------------------------------- | ---------------------------------------- |
-| `python main.py`                          | 市场 + 自选股（今天）                              |
-| `python main.py --date 20260930 --watchlist-only` | 补采 09-30 自选股                              |
-| `python main.py --date 20260930`          | 等价于 `--watchlist-only`，并提示「市场数据不可回溯，按自选股补采处理」 |
-| `python main.py --date 20260930 --market-only` | 报错退出（市场链路无法回溯）                            |
-| `python main.py --report-only --date X`   | 不改（从已有数据出全部报告）                            |
+| `--date`           | 当天    | 目标日期 YYYYMMDD。采集时=按该日期补采自选股；`--report-only` 时=读哪天的数据 |
 
 `--date` 需为 8 位数字；目标日距今超过 `MAX_BACKFILL_DAYS`（默认 7）天时告警。
 
 **典型用法**：
 
 ```bash
-# 全量运行
+# 全量运行（采集 + 出报告）
 python main.py
 
 # 白天增量采集（不生成报告，可多次运行）
@@ -191,17 +170,14 @@ python main.py --report-only
 # 重跑某天的报告
 python main.py --report-only --date 20260903
 
-# 只补自选股
-python main.py --date 20260930 --watchlist-only
-python main.py --report-only --date 20260930 --watchlist-only
-
-# 重新用LLM分析旧自选股帖子（修复旧词典法数据后重新生成报告）
-python reanalyze_wl.py 20260903
+# 补采某天的自选股
+python main.py --date 20260930
+python main.py --report-only --date 20260930
 ```
 
 ### 3.3 按日期补采
 
-热股榜、股吧人气排名、大盘 UV 指数**都是实时接口**，错过了就补不回来；只有自选股能按日期回溯。
+股吧人气排名、大盘 UV 指数**都是实时接口**，错过了就补不回来；自选股帖子能按日期回溯。
 补采由三道锁共同保证数据不会串日：
 
 1. **过滤**：爬虫只保留 `publish_time[:10] == target_date` 的帖子（股吧、雪球各一道）
@@ -217,45 +193,19 @@ python reanalyze_wl.py 20260903
 | ----------------- | ---- | --------------------------------------------- |
 | 情绪指数 / 多空计数 / 分歧度 | ✅    | 来自帖子文本，与日期无关                                   |
 | 雪球热度              | ✅    | 公式只依赖互动量与关注量，都能从帖子/页面拿到                        |
-| 股吧热度              | ❌    | 来自实时人气排名页，历史日期不存在                              |
+| 股吧热度              | ❌    | 来自实时人气排名页，历史日期不存在（记为「不可用」）                    |
 | 股价 / 涨跌幅           | ⚠️   | 是**抓取那一刻**的行情，不是当日收盘价。补采日之后一直休市才恰好相等           |
 
 股吧热度必须**显式**标记为不可用（`heat_unavailable: True` 且 `heat_score = 0`）。
-`analysis/metrics.py` 里 `has_guba = guba_rank > 0`——排名为 0 时会**静默回落到雪球那套互动量公式**，
-产出一把换了刻度的假热度。报告里把这一列渲染成「—」，并在段首给出提示条。
-
-补采只写 `{source}_wl_data_{date}.json`，**不写 `history.json`**：那是市场级快照，
-补采没有热股数据，写进去就是假值污染趋势曲线。
+`analysis/metrics.py` 里股吧分支：`guba_rank <= 0` 即判「不可用」，**不再回落**到雪球那套互动量公式
+（旧版会静默产出一把换了刻度的假热度）。报告里把这一列渲染成「—」，段首给出提示条，
+历史折线图里存 `null` 让线段断开（而非画成 0）。
 
 ***
 
 ## 4. 数据采集模块
 
-### 4.1 热门股票获取
-
-#### 股吧人气榜（`hot_stocks.py → get_hot_stocks_from_gainers`）
-
-- **数据源**：`https://guba.eastmoney.com/rank/stock?code=xxx`
-
-- **方式**：Playwright 无头浏览器，访问股吧首页获取 Cookie 后翻页采集
-
-- **每页**：20 只股票
-
-- **过滤**：排除北交所代码（前缀 4/8/92）
-
-- **提取字段**：代码、名称、股价、涨跌幅
-
-#### 雪球热股榜（`xueqiu_crawler.py → get_hot_stocks_from_xueqiu`）
-
-- **数据源**：`https://stock.xueqiu.com/v5/stock/hot_stock/list.json`
-
-- **方式**：Playwright 注入 Cookie 后访问 API
-
-- **提取字段**：代码、名称、股价、涨跌幅、雪球原生热度值
-
-> 两个平台独立选股，股吧报告用股吧人气榜 TOP20，雪球报告用雪球热股榜 TOP20。
-
-### 4.2 股吧帖子采集（`guba_crawler.py`）
+### 4.1 股吧帖子采集（`guba_crawler.py`）
 
 #### 采集流程
 
@@ -267,7 +217,7 @@ python reanalyze_wl.py 20260903
 6. **当日过滤**：只保留 `publish_time` 日期为今天的帖子
 7. **智能停止**：某页无当日帖子时停止翻页（第1页除外）
 8. 通过东方财富行情 API 获取实时股价和涨跌幅（curl\_cffi）
-9. 访问人气排名页获取该股票的股吧人气排名
+9. 访问人气排名页获取该股票的股吧人气排名（`fetch_rank=True` 时；补采跳过）
 
 #### 系统用户过滤
 
@@ -298,7 +248,7 @@ python reanalyze_wl.py 20260903
 }
 ```
 
-### 4.3 雪球帖子采集（`xueqiu_crawler.py`）
+### 4.2 雪球帖子采集（`xueqiu_crawler.py`）
 
 #### 采集流程
 
@@ -319,8 +269,7 @@ python reanalyze_wl.py 20260903
 
 | 机制      | 说明                                                     |
 | ------- | ------------------------------------------------------ |
-| 统一排队    | 所有请求（含页面导航自身发出的 XHR、热股榜接口）都经 `_wait_for_slot()` 节流 |
-| 自选股优先   | 自选股排在热股榜之前采集。20 只热股足以耗尽配额，排在队尾会成批丢数据                 |
+| 统一排队    | 所有请求（含页面导航自身发出的 XHR）都经 `_wait_for_slot()` 节流       |
 | 自适应放慢   | 一旦命中限流，全局请求间隔乘 `XUEQIU_RATE_LIMIT_SLOWDOWN`（上限封顶）    |
 | 有界重试    | 单页命中限流最多重试 `XUEQIU_MAX_RATE_LIMIT_RETRIES` 次，等待需大于 32 秒恢复窗 |
 | 时间预算    | `XUEQIU_COLLECT_TIME_BUDGET` 耗尽时**停止翻页而非跳过股票**，导航兜底数据仍在  |
@@ -363,7 +312,7 @@ python reanalyze_wl.py 20260903
 }
 ```
 
-### 4.4 反爬策略对比
+### 4.3 反爬策略对比
 
 | 策略     | 股吧                        | 雪球                     |
 | ------ | ------------------------- | ---------------------- |
@@ -371,32 +320,41 @@ python reanalyze_wl.py 20260903
 | Cookie | 自动获取                      | 手动注入（xq\_a\_token + u） |
 | 反检测    | webdriver 隐藏 + plugins 伪造 | 同左                     |
 | 数据获取   | HTML 解析                   | API 响应拦截 + DOM 提取      |
-| 请求间隔   | 1.5 秒                     | 2.5 秒                  |
-| 智能停止   | 当页无当日帖子时停止                | API 返回数量有限             |
-| 已知限制   | 采集页数过多可能触发频控              | 每只股票约 10 条（API 限制）     |
+| 请求间隔   | 1.5 秒                     | 8 秒（限流约 4 次/30 秒）       |
+| 智能停止   | 当页无当日帖子时停止                | 当页无当日帖子时停止              |
 
-### 4.5 增量合并机制
+### 4.4 增量合并机制
 
 一天内可多次运行采集（`--collect-only`），帖子自动去重：
 
-1. 加载当天已有帖子 JSON（`guba_raw_posts_{date}.json`）
+1. 加载当天已有帖子 JSON（`guba_wl_raw_posts_{date}.json`）
 2. 按 `post_id` → `url` → `stock_code + title + publish_time` 三级去重
 3. 追加新帖子后重新保存
-4. 四路独立：`guba`、`xueqiu`、`guba_wl`（自选股）、`xueqiu_wl`（自选股）
+4. 两路独立：`guba_wl`（股吧自选股）、`xueqiu_wl`（雪球自选股）
 
-### 4.6 股价补充机制（`price_fetcher.py`）
+### 4.5 股价补充机制（`price_fetcher.py` + `_fill_watchlist_prices`）
 
-自选股帖子采集时可能缺失股价信息（如该股在采集平台无热门帖数据）。系统通过三级 fallback 补充：
+股吧自选股的股价来自股吧爬虫的东方财富行情 API，该接口偶发失败会返回 0，导致报告「股吧自选股」段股价显示「—」。
+系统通过 `_fill_watchlist_prices()` 在**每次出报告前**（正常流程与 `--report-only` 都调用）补齐：
 
 | 优先级 | 来源 | 说明 |
 | --- | --- | --- |
-| 1 | 雪球自选股数据 | 从同日雪球采集的 `watchlist_metrics` 中取 `stock_price` |
-| 2 | 股吧热门股数据 | 从同日热门股 `stock_metrics` 中按代码匹配 `price` 字段 |
-| 3 | 腾讯财经API | 调用 `https://qt.gtimg.cn/q={prefix}{code}` 实时获取 |
+| 1 | 雪球自选股数据 | 从同日雪球采集的 `watchlist_metrics` 中取 `stock_price` / `change_percent` |
+| 2 | 腾讯财经API | 调用 `https://qt.gtimg.cn/q={prefix}{code}` 实时获取 |
 
-补充后通过 `save_daily_data()` 持久化到聚合 JSON，后续 `--report-only` 无需再次补充。
+补充后通过 `save_daily_data()` 持久化到 `guba_wl_data_{date}.json`，后续 `--report-only` 无需再次补充。
 
-> 热门股表格已增加「股价」列，直接显示 `price` 字段。
+### 4.6 日K线采集（`kline_fetcher.py`）
+
+个股折叠图叠加 K 线 + 成交量副图，数据来自腾讯财经日K接口（前复权）：
+
+- **接口**：`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sh|sz}{code},day,,,250,qfq`
+- **返回**：`data.{symbol}.qfqday`，每行 `[日期, 开盘, 收盘, 最高, 最低, 成交量]`；优先前复权（`qfqday`），无则回退不复权（`day`）
+- **拉取**：每个自选股 250 个交易日（约一年），在出报告前由 `_refresh_kline()` 统一拉取
+- **存储**：`kline.json`，key = 6 位代码，按日期去重合并，每个代码最多保留 300 个交易日
+
+> K线是股票自身价格、与平台无关，因此每个代码只存一份，雪球段与股吧段图表共用同一份。
+> `--collect-only` 不拉K线；`--report-only` 用已存的 `kline.json`，缺失则图表降级为纯趋势线。
 
 ***
 
@@ -404,7 +362,8 @@ python reanalyze_wl.py 20260903
 
 ### 5.1 概述
 
-`analysis/sentiment.py` 中的 `SentimentAnalyzer` 类负责对每篇帖子进行情感打分，采用**自建词典 + 规则匹配**方式。
+`analysis/sentiment.py` 中的 `SentimentAnalyzer` 类负责对每篇帖子进行情感打分，采用**自建词典 + 规则匹配**方式，
+作为 Deepseek 未配置/调用失败时的兜底。
 
 ### 5.2 情感词典结构（`config/sentiment_dict.json`）
 
@@ -506,25 +465,6 @@ python reanalyze_wl.py 20260903
 }
 ```
 
-#### 自选股报告 LLM 生成
-
-`generate_watchlist_analysis(comparison_data)` 调用 Deepseek 生成自选股报告的两部分内容：
-
-| 输出字段          | 说明                                       |
-| ------------- | ---------------------------------------- |
-| `suggestions` | 每只自选股一条：方向（偏多/偏空/谨慎/中性/回避）+ 建议 + 理由       |
-| `insights`    | 2-4条关键发现：标题 + 相关股票 + 分析 + 信号 + 卡片类型       |
-
-prompt 只喂自选股口径（`_build_comparison` 的输出），**不带任何市场级信息**：
-市场报告与自选股报告已经解耦，补采历史日期时根本没有市场数据。
-
-> **历史坑**：早期版本在 prompt 里塞了一段「市场概览」，读的是 `overview["sentiment_index"]`，
-> 但 `overview` 里只有 `overall_sentiment`，所以那两行一直是「情绪0.0 热度X」——本来就是废数据。
-> 更糟的是补采日会拿到 `calculate_market_overview([])` 的退化值（情绪50/热度0），
-> 模型会把这些当真数据编话术。已整块删除。
-
-调用失败时回退到规则引擎（`_rule_based_analysis` 内 if-else 规则匹配）。
-
 ***
 
 ## 6. 指标计算逻辑
@@ -567,7 +507,7 @@ sentiment_index = clamp(0, 100)
 
 ### 6.2 热度评分
 
-#### 股吧热度（对数缩放人气排名）
+#### 股吧个股热度（对数缩放人气排名）
 
 ```
 heat_score = max(0, (1 - (guba_rank - 1)^0.3 / GUBA_RANK_MAX^0.3) × 100)
@@ -575,29 +515,28 @@ heat_score = max(0, (1 - (guba_rank - 1)^0.3 / GUBA_RANK_MAX^0.3) × 100)
 
 - 幂函数缩放（指数0.3）：比log10衰减更平缓，避免中后段排名热度偏低
 - 第1名=100分，第20名≈82分，第100名≈70分，第500名≈51分
-- `GUBA_RANK_MAX = 5500`（基准总股票数，从人气榜页面动态获取，回退到配置值）
+- `GUBA_RANK_MAX = 5500`（基准总股票数）
 
-> 排名从股吧人气排名页获取，如果获取失败则热度为 0。
+> 排名从股吧人气排名页获取；**排名缺失（`guba_rank <= 0`）时热度记为不可用**（`heat_unavailable=True`、`heat_score=0`），
+> 报告显示「—」，历史折线图存 `null` 断线。不再回落到雪球互动量公式。
 
-#### 雪球热度（互动量70% + 关注量30%）
+#### 雪球个股热度（互动量70% + 关注量30%）
 
 ```
-interaction_score = log10(total_interactions) / log10(2000) × 70    # 满分70
+interaction_score = log10(total_interactions) / log10(5000) × 70    # 满分70
 follow_score = log10(follow_count) / log10(500000) × 30             # 满分30
 heat_score = interaction_score + follow_score
 ```
 
-- 互动量基准 5000（2026-09 由 2000 上调，见下方说明），关注量基准 500000
+- 互动量基准 5000，关注量基准 500000
 
 - 互动量权重70%，关注量权重30%，对数缩放
 
 - `total_interactions` = 所有帖子的互动量总和
 
 > 权重 70/30：互动量代表当日讨论活跃度，关注量代表长期关注度。互动量权重更高，使热度能反映每日讨论变化。
-> 关注量基准 50万：避免关注量主导热度（旧基准10万时，3.8万关注即得91.7%分数）。
+> 关注量基准 50万：避免关注量主导热度。
 > 移除了帖子数权重，因为帖子数由采集上限决定，区分度不足。
-
-> **基准变更（2026-09）**：`XUEQIU_HEAT_INTERACTION_BASE` 由 2000 上调至 5000。原值按「每股约 10 条帖子」标定；采集改为翻页取全量后互动量总和上升，不上调基准会让热门股互动得分普遍撞上 70 分上限、个股热度排行失去区分度。调整前后的热度不可直接比较，历史趋势曲线会有一个台阶。
 
 ### 6.3 分歧度
 
@@ -617,27 +556,10 @@ else:
 
 - 只统计 positive 和 negative 帖子，neutral 不参与
 
-### 6.4 市场整体情绪
+### 6.4 股吧总体热度（东方财富APP UV 指数）
 
-```
-total_heat = Σ(heat_score_i)
-
-if total_heat > 0:
-    overall_sentiment = Σ(sentiment_index_i × heat_score_i) / total_heat
-else:
-    overall_sentiment = Σ(sentiment_index_i) / N
-
-overall_heat = Σ(heat_score_i) / N
-bullish_count = count(sentiment_index > 55)
-bearish_count = count(sentiment_index ≤ 45)
-neutral_count = total - bullish - bearish
-```
-
-> 按热度加权平均：越热门的股票对市场情绪影响越大。
-
-### 6.5 股吧整体热度（东方财富APP UV指数）
-
-由于股吧个股热度基于排名（前20名固定），整体热度每天基本不变。为使整体热度有波动参考价值，引入**东方财富APP的UV指数**作为股吧整体热度的外部基准。
+由于股吧个股热度基于排名，仅反映相对名次，引入**东方财富APP的UV指数**作为大盘热度的外部基准，
+画在自选股报告开头的折线图上。
 
 > 东方财富APP是绝大多数用户访问股吧的入口，APP的UV（独立访客数）与股吧讨论热度高度正相关。
 
@@ -656,9 +578,7 @@ overall_heat = (uv_index - UV_LOW) / (UV_HIGH - UV_LOW) × 100
 overall_heat = clamp(0, 100)
 ```
 
-- `UV_LOW = 5000`（万）→ 0 分
-
-- `UV_HIGH = 9000`（万）→ 100 分
+- `UV_LOW = 5000`（万）→ 0 分，`UV_HIGH = 9000`（万）→ 100 分
 
 > 配置项在 `config/settings.py`：`MARKET_HEAT_UV_LOW`、`MARKET_HEAT_UV_HIGH`
 
@@ -671,32 +591,15 @@ apppc.com 数据存在**较长时间滞后**（滞后天数随数据源变动，
 | 有真实数据的日期 | 直接使用       | `is_provisional: false` |
 | 滞后期内的日期  | 用最近一周平均值填充 | `is_provisional: true`  |
 
-##### 回填机制（两条链路，缺一不可）
-
-`market_heat.json` 和 `history.json` 是两份独立的文件，回填必须同时覆盖：
-
-1. **`market_heat.json`**：`save_market_heat()` 在合并时「真实值优先于临时值」，所以这份文件是自我修复的，每次运行都会把新公布的真实 UV 补进去。
-2. **`history.json`**：报告的历史趋势图读的是这份。它是每天写死的快照，**不会**因为 `market_heat.json` 更新而自动变化，必须显式回填。
-
-`main.py` 的 `backfill_guba_history_heat()` 负责第 2 条，在正常流程和 `--report-only` 下都会自动执行（幂等）：
-
-- 以 `market_heat.json` 为准，重算所有**已有真实 UV** 的日期，覆盖 `history.json` 里的热度
-- 同步修正当日存档 `guba_data_*.json` 的整体热度与周期阶段，保证 JSON / 历史快照 / 报告三者口径一致
-- UV 尚未公布的日期保持临时值，并标记 `heat_source: week_avg`、`heat_is_provisional: true`
-- 快照新增 `heat_source` / `heat_is_provisional` 两个字段，用于区分真实值与临时值
-- **仅在确有变化时落盘**：一致就跳过，运行两次的结果完全相同（幂等），也不会把历史存档的 `generated_at` 刷成当天
-
-> **历史坑**：2026-09-19 之前（提交 `514d61f` 修复 UV 接入之前）存下的数据，
-> `heat_source` 是 `internal` —— 也就是「个股热度均值」，和 UV 归一化完全是两把尺子。
-> 折线图上 09-10 ~ 09-17 那段 86 的台阶就是这么来的。回填会把它们一并改成真实 UV 口径。
+`market_heat.json` 由 `save_market_heat()` 合并维护：**真实值优先于临时值**，所以这份文件是自我修复的——
+每次运行都会把新公布的真实 UV 补进去，临时值被覆盖。
 
 #### 报告展示
 
-- 热度卡片显示数值 + "（临）"标记（临时值时）
+折线图拆两条序列：**真实值（实线）+ 临时估算值（灰色虚线）**，图下标注数据来源。
+临时值只是占位，真实 UV 公布后下次运行即自动回填为实线。
 
-- 副标题标注数据来源：「数据来源：apppc.com 东方财富APP UV指数」
-
-### 6.6 平台差异对照
+### 6.5 平台差异对照
 
 | 维度    | 股吧        | 雪球              |
 | ----- | --------- | --------------- |
@@ -708,144 +611,22 @@ apppc.com 数据存在**较长时间滞后**（滞后天数随数据源变动，
 
 ***
 
-## 7. 多维周期状态模型
+## 7. 数据存储模块
 
-### 7.1 三维状态划分
+### 7.1 文件命名规则
 
-#### 情绪维度（`_sentiment_level`）
+所有数据文件存于 `data/raw/`，只有自选股口径（`_wl_`）：
 
-| 范围   | 标签   |
-| ---- | ---- |
-| ≥ 70 | 极度乐观 |
-| ≥ 55 | 偏多   |
-| ≥ 45 | 中性   |
-| ≥ 30 | 偏空   |
-| < 30 | 极度悲观 |
-
-#### 热度维度（`_heat_level`）
-
-| 范围   | 标签 |
-| ---- | -- |
-| ≥ 75 | 过热 |
-| ≥ 50 | 活跃 |
-| ≥ 25 | 适中 |
-| < 25 | 低迷 |
-
-#### 分歧度维度（`_divergence_level`）
-
-| 范围     | 标签  |
-| ------ | --- |
-| ≥ 0.65 | 分歧大 |
-| ≥ 0.35 | 适中  |
-| < 0.35 | 一致  |
-
-### 7.2 趋势判定
-
-```
-recent_3 = 最近3条历史数据
-avg_history = mean(history[key])
-trend = (current[key] - avg_history) / avg_history
-
-trend > 0.05  → 上升 (↑)
-trend < -0.05 → 下降 (↓)
-其他          → 持平 (—)
-```
-
-> 历史数据不足时 trend = 0.0（视为持平）。
-
-### 7.3 十一种状态模式
-
-按优先级从高到低匹配，命中一个即停止：
-
-`_match_pattern` 返回 5 元组 `(pattern_name, emoji, color, css_class, signal)`，其中 `css_class` 用于前端样式分级（0=中性灰, 1=低位绿, 2=正常蓝, 3=高位红, 4=预警橙, 5=极端紫）。
-
-| #  | 模式  | 判断条件                                             | 颜色         | CSS等级 | 信号                       |
-| -- | --- | ------------------------------------------------ | ---------- | ----- | ------------------------ |
-| 1  | 冰点期 | 情绪<30 AND 热度<25 AND 分歧<0.35                      | 紫(#722ed1) | 5     | 一致性悲观，关注度低迷，市场情绪降至冰点     |
-| 2  | 过热期 | 情绪>70 AND 热度>75 AND 分歧<0.35                      | 红(#f5222d) | 5     | 一致性乐观，热度爆表，注意回调风险        |
-| 3  | 加速期 | 情绪>55 AND 热度>50 AND 0.35≤分歧<0.65 AND 情绪↑ AND 热度↑ | 蓝(#1890ff) | 2     | 情绪偏多且上升，热度活跃且上升，多头氛围浓厚   |
-| 4  | 退热期 | 情绪>55 AND 热度>50 AND 0.35≤分歧<0.65 AND 情绪↓ AND 热度↓ | 橙(#fa8c16) | 4     | 情绪仍偏多但下降，热度开始回落，炒作可能接近尾声 |
-| 5  | 活跃期 | 情绪>55 AND 热度>50 AND 0.35≤分歧<0.65（非加速/退热）         | 蓝(#1890ff) | 2     | 情绪偏多，讨论活跃，多空仍在博弈         |
-| 6  | 恐慌期 | 情绪<45 AND 热度>50 AND 分歧>0.5                       | 橙(#fa8c16) | 4     | 情绪偏空但讨论激烈，疑似恐慌蔓延         |
-| 7  | 蓄势期 | 45≤情绪≤55 AND 热度<30 AND 分歧>0.6                    | 绿(#52c41a) | 1     | 情绪中性，热度低迷，多空分歧大，可能在蓄势    |
-| 8  | 分歧期 | 分歧>0.65                                          | 橙(#fa8c16) | 4     | 多空分歧极大，方向不明，需等待信号确认      |
-| 9  | 存量期 | 情绪>55 AND 热度<30                                  | 紫(#722ed1) | 5     | 情绪偏多但热度低迷，可能是存量博弈或底部缓慢吸筹 |
-| 10 | 低迷期 | 情绪<45 AND 热度<25                                  | 紫(#722ed1) | 5     | 情绪偏空，热度低迷，市场关注度低         |
-| 11 | 震荡期 | 默认兜底                                             | 灰(#8c8c8c) | 0     | 动态拼接当前三维状态               |
-
-> **注意**：`_match_pattern` 必须返回完整的 5 元组。此前"过热期"分支遗漏了 `css_class` 参数（只返回 4 个值），导致解包报 `ValueError: not enough values to unpack`，已于 2026-09-03 修复，补全 `css_class=5`。
-
-### 7.4 置信度计算
-
-```
-sent_extremity = |sentiment - 50| / 50          # 情绪极端度
-heat_extremity = heat / 100                      # 热度极端度
-trend_strength = (|sent_trend| + |heat_trend|) / 2  # 趋势强度
-div_factor = 1 - divergence                      # 一致性因子
-
-confidence = sent_extremity × 0.3
-           + heat_extremity × 0.3
-           + trend_strength × 0.2
-           + div_factor × 0.2
-
-confidence = clamp(0.1, 0.95)
-```
-
-> 情绪越极端、热度越高、趋势越明显、分歧越小 → 置信度越高。
-
-### 7.5 两个入口：个股 vs 市场
-
-模块里有两个函数，**键名口径不同，不能互换调用**：
-
-| 函数 | 入参 | 读取的键 | 用途 |
-| ---- | ---- | -------- | ---- |
-| `determine_cycle_stage(metrics, history)` | 个股指标 | `sentiment_index` / `heat_score` / `divergence` | 单只股票的情绪阶段 |
-| `determine_market_cycle(overview, stock_metrics)` | 市场概览 | `overall_sentiment` / `overall_heat` + 多空家数 | 市场级阶段（报告顶部「市场状态」卡片） |
-
-`determine_market_cycle` 内部做两件事，缺一不可：
-
-1. **键名映射**：把 `overview` 的 `overall_sentiment` / `overall_heat` 翻译成 `sentiment_index` / `heat_score`，再调 `determine_cycle_stage`。
-2. **分歧度改由市场宽度算**：不用 `overview` 里的分歧度，而是按「情绪 >50 的股票家数占比」推 `market_divergence = 1 - |bullish_ratio - 0.5| × 2`（家数越一边倒，分歧越小）。
-
-> **历史坑**：`main.py` 的 `_recalculate_cycle_stages()` 曾把 `overview` 直接喂给
-> `determine_cycle_stage()`。因为键名对不上，三个维度全部落到默认值
-> （情绪 50 / 热度 0 / 分歧 0.5），**无论当天数据如何都判成「震荡期」** ——
-> 市场状态卡片恒定显示灰底震荡期。已改为走 `determine_market_cycle()`。
-> 12 天雪球数据实测，修复前 12 天里有 6 天判错（应为分歧期 / 活跃期）。
->
-> 判断依据：读 `overview` 的阶段必须经过 `determine_market_cycle`；
-> 直接调 `determine_cycle_stage` 的地方，入参一定是 `stock_metrics` 里的个股指标。
-
-***
-
-## 8. 数据存储模块
-
-### 8.1 文件命名规则
-
-所有数据文件存于 `data/raw/`：
-
-拆分后市场级与自选股级各占一套文件，互不覆盖：
-
-| 文件名模式                             | 用途             | 写入时机   |
-| --------------------------------- | -------------- | ------ |
-| `guba_data_{date}.json`           | 股吧**市场级**聚合数据   | 阶段 B Step 5 |
-| `xueqiu_data_{date}.json`         | 雪球**市场级**聚合数据   | 阶段 B Step 5 |
-| `guba_wl_data_{date}.json`        | 股吧**自选股**聚合数据   | 阶段 A Step 6 |
-| `xueqiu_wl_data_{date}.json`      | 雪球**自选股**聚合数据   | 阶段 A Step 6 |
-| `guba_posts_{date}.csv`           | 股吧原始帖子 CSV 导出  | 阶段 B Step 6 |
-| `xueqiu_posts_{date}.csv`         | 雪球原始帖子 CSV 导出  | 阶段 B Step 6 |
-| `guba_raw_posts_{date}.json`      | 股吧市场级原始帖子（增量合并用） | 阶段 B Step 6 |
-| `xueqiu_raw_posts_{date}.json`    | 雪球市场级原始帖子（增量合并用） | 阶段 B Step 6 |
-| `guba_wl_raw_posts_{date}.json`   | 股吧自选股原始帖子      | 阶段 A Step 6 |
-| `xueqiu_wl_raw_posts_{date}.json` | 雪球自选股原始帖子      | 阶段 A Step 6 |
-| `guba_collect_status_{date}.json` / `xueqiu_collect_status_{date}.json` | 市场链路采集状态 | 阶段 B Step 6 |
-| `xueqiu_wl_collect_status_{date}.json` | 自选股链路采集状态 | 阶段 A Step 6 |
-| `market_heat.json`                | 东方财富APP UV指数历史 | 阶段 B Step 4 |
-| `history.json`                    | 市场级历史快照（90天）   | 阶段 B Step 6 |
-| `watchlist_history.json`          | 自选股历史快照（90天）   | 阶段 A Step 6 |
-
-原始帖子文件本来就按范围拆分（`*_raw_posts_*` 无 `wl` 的是市场级），拆分前只有聚合数据是混着的。
-分割线落在 `_wl_` 上：文件名里有 `_wl_` 就是自选股口径。
+| 文件名模式                             | 用途               | 写入时机 |
+| --------------------------------- | ---------------- | ---- |
+| `guba_wl_data_{date}.json`        | 股吧自选股聚合数据       | 阶段 A |
+| `xueqiu_wl_data_{date}.json`      | 雪球自选股聚合数据       | 阶段 A |
+| `guba_wl_raw_posts_{date}.json`   | 股吧自选股原始帖子（增量合并用） | 阶段 A |
+| `xueqiu_wl_raw_posts_{date}.json` | 雪球自选股原始帖子（增量合并用） | 阶段 A |
+| `xueqiu_wl_collect_status_{date}.json` | 雪球自选股采集状态     | 阶段 A |
+| `market_heat.json`                | 东方财富APP UV指数历史（180天） | 阶段 B |
+| `kline.json`                      | 自选股日K线（前复权，250交易日/只） | 阶段 B |
+| `watchlist_history.json`          | 自选股历史快照（180天）    | 阶段 A |
 
 `load_watchlist_data(date, source)` 读取 `{source}_wl_data_{date}.json`；文件不存在时
 **回落到** `{source}_data_{date}.json` 的 `watchlist_metrics` 键，保证拆分前的历史日期也能出报告。
@@ -855,67 +636,9 @@ confidence = clamp(0.1, 0.95)
 
 | 文件名模式                       | 用途     |
 | --------------------------- | ------ |
-| `guba_report_{date}.html`   | 股吧情绪日报 |
-| `xueqiu_report_{date}.html` | 雪球情绪日报 |
-| `watchlist_report_{date}.html` | 自选股情绪报告（雪球段 + 股吧段） |
+| `watchlist_report_{date}.html` | 自选股情绪报告（总体热度折线图 + 雪球段 + 股吧段） |
 
-### 8.2 聚合数据 JSON 结构
-
-```json
-{
-  "_meta": {
-    "generated_at": "2026-09-03 15:00:00",
-    "date": "20260903",
-    "version": "1.0"
-  },
-  "overview": {
-    "overall_sentiment": 53.2,
-    "overall_heat": 72.6,
-    "bullish_count": 14,
-    "bearish_count": 6,
-    "neutral_count": 0,
-    "bullish_ratio": 0.7
-  },
-  "stock_metrics": [
-    {
-      "stock_code": "600519",
-      "stock_name": "贵州茅台",
-      "sentiment_index": 55.3,
-      "heat_score": 85.2,
-      "divergence": 0.3,
-      "positive_count": 8,
-      "negative_count": 2,
-      "neutral_count": 5,
-      "total_posts": 15,
-      "change_percent": 1.02,
-      "price": 1500.0,
-      "cycle_stage": {
-        "stage": 2,
-        "stage_name": "活跃期",
-        "stage_emoji": "📊",
-        "signal": "..."
-      }
-    }
-  ],
-  "market_cycle": {
-    "stage_name": "活跃期",
-    "stage_emoji": "📊",
-    "confidence": 0.65,
-    "description": "...",
-    "signal": "...",
-    "score_details": {
-      "sentiment_position": "偏多",
-      "heat_position": "活跃",
-      "divergence": 0.3
-    }
-  },
-  "all_posts_count": 795,
-  "hot_stocks_count": 20
-}
-```
-
-> 市场文件里**不再有** `watchlist_metrics`：自选股走 `{source}_wl_data_{date}.json`。
-> 拆分前两者混在同一个文件里，两条链路互相覆盖。
+### 7.2 聚合数据 JSON 结构
 
 自选股聚合文件（`{source}_wl_data_{date}.json`）：
 
@@ -928,130 +651,75 @@ confidence = clamp(0.1, 0.95)
       "stock_name": "三一重工",
       "sentiment_index": 62.5,
       "heat_score": 40.0,
+      "heat_unavailable": false,
       "divergence": 0.2,
       "total_posts": 3,
       "positive_count": 2, "negative_count": 0, "neutral_count": 1,
       "stock_price": 20.10,
       "change_percent": 2.39,
       "guba_posts": 3, "xueqiu_posts": 0,
-      "cycle_stage": {...},
-      "heat_unavailable": false,
+      "guba_rank": 876,
+      "follow_count": 0,
+      "total_interactions": 0,
+      "collect_status": "", "collect_status_text": "",
       "backfill": false
     }
   ],
-  "collect_status": {...},
+  "collect_status": {},
   "backfill": false
 }
 ```
 
-`heat_unavailable` / `backfill` 是补采日才会置位的标记（见 §3.3）。
+- `heat_unavailable`：股吧排名缺失（补采日或抓取失败）时为 `true`
+- `backfill`：该文件是否为按日期补采生成
+- `guba_rank` / `follow_count` / `total_interactions`：热度重算（`--report-only` 的 `_recalc_heat_scores`）所需原始字段
 
-### 8.3 CSV 结构
-
-```
-stock_code, stock_name, source, title, content, author, publish_time,
-read_count, comment_count, like_count, stock_followers,
-sentiment, score, confidence, url
-```
+`watchlist_history.json` 按 `{stock_code}_{source}` 分 key，每条存 `date / sentiment / heat / divergence / post_count / source`；
+`heat` 在股吧热度不可用时为 `null`。
 
 ***
 
-## 9. 报告生成模块
+## 8. 报告生成模块
 
-### 9.1 生成流程（`report_generator.py`）
+### 8.1 生成流程（`report_generator.py`）
 
-1. **加载模板**：Jinja2 读取 `report/templates/report.html`
-2. **数据预处理**：
+1. 读双平台的自选股指标（`guba_wl_data` / `xueqiu_wl_data`）
+2. 各自构造模板数据 `_build_watchlist_data(metrics, source)`（含 180 天历史序列，供折叠趋势图）
+3. 构建股吧总体热度折线图数据 `_build_overall_heat_series()`（读 `market_heat.json`，拆真实值/临时值两条序列）
+4. 渲染 `watchlist_report.html`，输出 `data/reports/watchlist_report_{date}.html`
+5. 复制静态资源 `_copy_static_assets()`（`echarts.min.js` 与 Logo 到报告同目录，离线可开）
 
-   - 按情绪指数排序 → 热门个股情绪榜
-
-   - 按热度排序 → 热度排行
-
-   - 情绪极值预警（>80 高 / <20 低）
-
-   - 情绪排行 TOP15 名称/数值
-3. **加载历史数据**：`load_history(source, days=30)` 获取市场级趋势
-4. **加载自选股历史**：对每只自选股 `load_watchlist_history(code, days=30, source)`
-5. **渲染 HTML**：传入 15 个变量给 Jinja2 模板
-6. **输出文件**：`data/reports/{source}_report_{date}.html`
-7. **复制静态资源**：`_copy_static_assets()` 把 `echarts.min.js` 和 Logo 从 `report/templates/` 复制到报告同目录。报告用相对路径引用它们，因此必须与 HTML 同级才能离线打开。
-
-### 9.2 报告内容模块
-
-| 模块      | 说明                             |
-| ------- | ------------------------------ |
-| 报告头部    | 日期、平台、生成时间                     |
-| 市场概览卡片  | 情绪指数、讨论热度、看多/看空/中性数、置信度        |
-| 周期状态卡片  | 当前阶段名称、emoji、信号描述、三维状态明细       |
-| 趋势图     | ECharts 三线图：情绪指数/热度指数/分歧度 × 日期 |
-
-> **图表库不走 CDN**：ECharts 由生成器随报告分发（`echarts.min.js` 与 HTML 同目录）。
-> 曾用 `cdn.bootcdn.net`，该域名会「TCP 连上但永不返回数据」，作为 `<head>` 里的同步脚本
-> 会一直阻塞解析；浏览器最终放弃后 `echarts` 未定义，`echarts.init` 抛错，
-> 三处图表（趋势图/饼图/自选股折线图）全部空白。模板里用 `HAS_ECHARTS` 兜底：
-> 库缺失时在图表区域显示提示文案，且不影响同一 `<script>` 块内的自选股折叠交互。
-| 热门个股情绪榜 | 全部 N 只股票，按情绪排序，含股价、涨跌幅、多/空/中帖子数、阶段标签  |
-| 自选股情绪分析 | 自选股列表 + 股价/涨跌幅/情绪/热度/多空分布/趋势图  |
-
-### 9.3 双平台报告差异
-
-| 模块   | 股吧报告                        | 雪球报告                              |
-| ---- | --------------------------- | --------------------------------- |
-| 标题   | "混市FAN股吧情绪报告"               | "混市FAN雪球情绪报告"                     |
-| Logo | 标题栏左侧显示混市FAN电风扇图标           | 同左                                |
-| 选股来源 | 股吧人气榜 TOP20                 | 雪球热股榜 TOP20                       |
-| 情绪计算 | 简单平均                        | 互动量加权                             |
-| 热度公式 | 人气排名对数                      | 互动量70%+关注量30%                      |
-| 帖子字段 | read\_count, comment\_count | 额外有 like\_count, stock\_followers |
-
-### 9.4 自选股情绪报告（`generate_watchlist_report`）
-
-第三份报告，与市场报告完全解耦：**只依赖** `{source}_wl_data_{date}.json`，
-因此补采某一天的自选股时不需要（也拿不到）任何市场级数据。
-
-#### 生成流程
-
-1. 读双平台的自选股指标（`load_watchlist_data`）
-2. 各自构造模板数据 → `_build_watchlist_data(metrics, source)`（含 30 天历史序列，供折叠趋势图）
-3. 构建跨平台对齐表 `_build_comparison(guba_wl, xueqiu_wl)`（一行一只，**仅供 LLM prompt 与规则引擎使用**，不再渲染成表格）
-4. **优先调用 LLM**（`generate_watchlist_analysis`）生成操作建议、关键发现
-5. LLM 失败时**回退规则引擎**（`_rule_based_analysis`，按双平台共振/分歧的 if-else 规则）
-6. 渲染 `watchlist_report.html`，输出 `data/reports/watchlist_report_{date}.html`
-
-#### 报告内容模块
+### 8.2 报告内容模块
 
 | 模块        | 数据来源                     | 说明                                |
 | --------- | ------------------------ | --------------------------------- |
-| ① 雪球自选股情绪 | 雪球 `watchlist_metrics`   | 股价/涨跌幅/情绪/热度/分歧度/多空帖数/周期阶段，点击展开 30 天趋势图 |
-| ② 股吧自选股情绪 | 股吧 `watchlist_metrics`   | 同上，热度来自股吧人气排名                     |
-| ③ 明日操作建议  | LLM 生成（回退规则）            | 每只股票：方向标签 + 具体建议 + 理由              |
-| ④ 关键发现    | LLM 生成（回退规则）            | 2-4 张分析卡片（bullish/bearish/warning） |
+| ① 股吧总体热度折线图 | `market_heat.json`（apppc.com UV指数） | 实线=真实值，灰虚线=临时估算值 |
+| ② 雪球自选股情绪 | 雪球 `watchlist_metrics`   | 股价/涨跌幅/情绪/热度/分歧度/多空帖数，点击展开 180 天趋势图（叠加 K线 + 成交量副图） |
+| ③ 股吧自选股情绪 | 股吧 `watchlist_metrics`   | 同上，热度来自股吧人气排名                     |
 
-**不再包含**「市场概览对比」和「市场总结」：前者读的 `overview["sentiment_index"]` 本来就不存在
-（`overview` 里只有 `overall_sentiment`），一直渲染成「—」；后者需要市场数据，补采日必然拿不到。
+个股折叠图是**双轴图**：左轴 0-100 画情绪/热度/分歧度三条线，右轴画 K 线（`candlestick`，红涨绿跌），
+底部再叠一块成交量副图。K线按「情绪历史日期」对齐——K线缺失的日期（节假日/停牌/今日尚未收盘）用 `'-'` 占位，
+ECharts 视其为空（折线断线、K线留白）。
+
+> **图表库不走 CDN**：ECharts 由生成器随报告分发（`echarts.min.js` 与 HTML 同目录）。
+> 曾用 `cdn.bootcdn.net`，该域名会「TCP 连上但永不返回数据」，作为 `<head>` 里的同步脚本
+> 会一直阻塞解析，最终 `echarts` 未定义导致所有图表空白。模板里用 `HAS_ECHARTS` 兜底：
+> 库缺失时在图表区域显示提示文案，且不影响自选股折叠交互。
 
 两段的 DOM id 都带平台前缀（`wl-chart-xueqiu-1` / `wl-chart-guba-1`），避免同页两张图 id 撞车。
 
-#### 补采日的渲染
+### 8.3 补采日的渲染
 
 补采日股吧热度不可用（见 §3.3），报告把热度列渲染成「—」并在该段顶部显示提示条。
 `_build_watchlist_data` 会把 `heat_unavailable` 透传给模板，模板据此分支——
 不能用 `{{ '%.1f' % x if x else '—' }}` 判断，因为**真的 0 分热度也是 falsy**。
+历史折线图里 `heat` 为 `null`，ECharts 默认 `connectNulls: false` 会让线段在缺口处断开。
 
-#### 方向标签映射
+***
 
-LLM 返回的方向标签通过 `_DIR_CLASS` 映射到 CSS 类：
+## 9. 自选股模块
 
-| 方向         | CSS 类        | 颜色  |
-| ---------- | ------------ | --- |
-| 偏多/看多      | sig-bullish  | 绿色  |
-| 偏空/看空/回避   | sig-bearish  | 红色  |
-| 谨慎         | sig-warning  | 橙色  |
-| 中性/—       | sig-neutral  | 灰色  |
-
-## 10. 自选股模块
-
-### 10.1 配置
+### 9.1 配置
 
 编辑 `config/watchlist.json`：
 
@@ -1068,61 +736,36 @@ LLM 返回的方向标签通过 `_DIR_CLASS` 映射到 CSS 类：
 
 - 雪球使用时自动加交易所前缀（6开头→SH，0/3开头→SZ）
 
-### 10.2 处理逻辑
+### 9.2 处理逻辑
 
 1. 从 `watchlist.json` 加载自选股列表
 2. 分股吧/雪球两个独立阶段采集
-3. **自选股使用 Deepseek 大模型分析帖子情绪**（热门股仍用词典法）
-4. 每只自选股独立计算指标（股吧简单平均，雪球加权+关注量）
+3. **自选股使用 Deepseek 大模型分析帖子情绪**（未配置回退词典法）
+4. 每只自选股独立计算指标（股吧简单平均 + 排名热度，雪球加权 + 互动量/关注量热度）
 5. 历史数据按 `{stock_code}_{source}` 独立存储
-6. 报告中独立展示，含股价、涨跌幅、情绪、热度、多空分布、周期阶段
-7. 无帖子的自选股也会显示（情绪默认50，热度默认0，阶段为震荡期）
-8. 自选股数据独立存于 `{source}_wl_data_{date}.json`，并单独生成 `watchlist_report_{date}.html`
+6. 报告中独立展示，含股价、涨跌幅、情绪、热度、分歧度、多空分布
+7. 无帖子的自选股也会显示（情绪默认50，热度默认0），雪球段用采集状态区分「真没人讨论」与「被限流」
+8. 自选股数据独立存于 `{source}_wl_data_{date}.json`，生成 `watchlist_report_{date}.html`
 
-### 10.3 平台隔离
+### 9.3 平台隔离
 
-自选股在股吧和雪球日报中**独立展示**：
+自选股在股吧和雪球两段中**独立展示**：
 
 - 数据来源隔离
-
 - 情绪算法隔离（股吧简单平均 vs 雪球加权）
-
 - 热度算法隔离（排名 vs 互动量70%+关注量30%）
-
 - 历史存储隔离（`watchlist_history.json` 按 source 分 key）
 
 ***
 
-## 11. 历史趋势模块
+## 10. 历史趋势模块
 
-### 11.1 市场级历史（`history.json`）
-
-```json
-{
-  "guba": [
-    {"date": "20260901", "sentiment": 52.1, "heat": 70.0, "divergence": 0.3,
-     "stage_name": "活跃期", "heat_source": "apppc_daily", "heat_is_provisional": false},
-    {"date": "20260902", "sentiment": 53.5, "heat": 71.2, "divergence": 0.28,
-     "stage_name": "活跃期", "heat_source": "week_avg", "heat_is_provisional": true}
-  ],
-  "xueqiu": [...]
-}
-```
-
-- 每次运行 `save_history_snapshot` 追加一条
-
-- 每平台最多保留 90 条（90天滚动窗口）
-
-- 报告中取最近 30 条渲染三线趋势图
-
-- `heat_source` / `heat_is_provisional` 记录该日热度的口径：UV 指数滞后，`week_avg` 表示当天只有「最近一周均值」的临时值，等真实 UV 公布后由 `backfill_guba_history_heat()` 回填（见 6.5）
-
-### 11.2 自选股历史（`watchlist_history.json`）
+### 10.1 自选股历史（`watchlist_history.json`）
 
 ```json
 {
   "600031_guba": [
-    {"date": "20260901", "sentiment": 60.0, "heat": 40.0, "divergence": 0.2, "stage_name": "活跃期", "post_count": 3, "source": "guba"}
+    {"date": "20260901", "sentiment": 60.0, "heat": 40.0, "divergence": 0.2, "post_count": 3, "source": "guba"}
   ],
   "600031_xueqiu": [...]
 }
@@ -1130,29 +773,21 @@ LLM 返回的方向标签通过 `_DIR_CLASS` 映射到 CSS 类：
 
 - 按 `{stock_code}_{source}` 分 key
 
-- 每只每平台最多 90 条
+- 每只每平台最多 180 条（180 天滚动窗口）
 
-- 报告中点击自选股展开时渲染 ECharts 趋势图
+- `heat` 在股吧热度不可用时为 `null`（折线断线，而非画成 0）
 
-### 11.3 趋势计算
+- 报告中点击自选股展开时渲染 ECharts 三线趋势图（情绪 / 热度 / 分歧度）
 
-```
-recent_3 = 最近3条历史
-avg = mean(recent_3[key])
-trend = (current[key] - avg) / avg
+### 10.2 趋势图
 
-trend > 0.05  → ↑
-trend < -0.05 → ↓
-其他          → —
-```
-
-> 历史数据不足 3 条时 trend = 0.0。当前只有 1-2 天数据时趋势图只有 1-2 个点，会随每日运行逐步完善。
+折叠趋势图取最近 180 天数据渲染。当前数据不足时趋势图只有少量点，会随每日运行逐步完善。
 
 ***
 
-## 12. 配置参数速查
+## 11. 配置参数速查
 
-### 12.1 路径配置（`config/settings.py`）
+### 11.1 路径配置（`config/settings.py`）
 
 | 参数             | 默认值                | 说明     |
 | -------------- | ------------------ | ------ |
@@ -1161,13 +796,10 @@ trend < -0.05 → ↓
 | `RAW_DATA_DIR` | `DATA_DIR/raw`     | 原始数据目录 |
 | `REPORT_DIR`   | `DATA_DIR/reports` | 报告输出目录 |
 
-### 12.2 采集配置
+### 11.2 采集配置
 
 | 参数                      | 默认值              | 说明                          |
 | ----------------------- | ---------------- | --------------------------- |
-| `HOT_STOCKS_COUNT`      | 20               | 热门股票数量                      |
-| `HOT_STOCKS_MARKET`     | `"hs_a"`         | 市场类型（沪深A股）                  |
-| `EXCLUDE_CODE_PREFIXES` | `["4","8","92"]` | 排除北交所                       |
 | `GUBA_PAGE_COUNT`       | 5                | 股吧每只股票抓取页数                  |
 | `GUBA_REQUEST_DELAY`    | 1.5 秒            | 股吧请求间隔                      |
 | `GUBA_RANK_MAX`         | 5500             | 股吧人气排名总数基准                  |
@@ -1175,7 +807,6 @@ trend < -0.05 → ↓
 | `XUEQIU_POST_COUNT`     | 30               | 雪球每只股票目标帖子数上限（翻页达到即提前停止）    |
 | `XUEQIU_PAGE_SIZE`      | 20               | 服务端单页硬上限，传更大也只返回 20 条        |
 | `XUEQIU_MAX_PAGES`      | 2                | 自选股单只翻页上限                    |
-| `XUEQIU_HOT_MAX_PAGES`  | 1                | 热股单只翻页上限                     |
 | `XUEQIU_BACKFILL_MAX_PAGES` | 6            | 按日期补采时的翻页上限（翻过目标日会提前停止）      |
 | `MAX_BACKFILL_DAYS`     | 7                | 补采目标日距今超过此天数时告警              |
 | `XUEQIU_MIN_REQUEST_INTERVAL` | 8.0 秒     | 雪球最小请求间隔（限流约 4 次 / 30 秒）     |
@@ -1191,7 +822,7 @@ trend < -0.05 → ↓
 | `MARKET_HEAT_UV_LOW`    | 5000.0           | UV指数下限（=0分）                 |
 | `MARKET_HEAT_UV_HIGH`   | 9000.0           | UV指数上限（=100分）               |
 
-### 12.3 Deepseek LLM 配置
+### 11.3 Deepseek LLM 配置
 
 | 参数                      | 默认值                                | 说明                          |
 | ----------------------- | ---------------------------------- | --------------------------- |
@@ -1203,18 +834,17 @@ trend < -0.05 → ↓
 | `LLM_REQUEST_DELAY`     | 0.5 秒                              | 批次间延迟                       |
 | `LLM_CONCURRENCY`       | 3                                  | 并发批次数                       |
 
-### 12.4 其他配置
+### 11.4 其他配置
 
 | 参数                    | 默认值                          | 说明                   |
 | --------------------- | ---------------------------- | -------------------- |
 | `SENTIMENT_DICT_PATH` | `config/sentiment_dict.json` | 情感词典路径               |
-| `REPORT_TEMPLATE`     | `"report.html"`              | 报告模板文件名              |
 
 ***
 
-## 13. 阈值与常量速查
+## 12. 阈值与常量速查
 
-### 13.1 情绪分析阈值
+### 12.1 情绪分析阈值
 
 | 阈值        | 值            | 位置           | 说明           |
 | --------- | ------------ | ------------ | ------------ |
@@ -1226,7 +856,7 @@ trend < -0.05 → ↓
 | 疑问帖置信度    | × 0.5        | sentiment.py | 降低置信度        |
 | 信息/广告帖置信度 | × 0.3        | sentiment.py | 降低置信度        |
 
-### 13.2 指标计算权重
+### 12.2 指标计算权重
 
 | 权重             | 值       | 位置          | 说明     |
 | -------------- | ------- | ----------- | ------ |
@@ -1234,56 +864,25 @@ trend < -0.05 → ↓
 | comment\_count | × 2.0   | metrics.py  | 互动量权重  |
 | like\_count    | × 1.5   | metrics.py  | 互动量权重  |
 | 单帖权重上限         | 总权重 10% | metrics.py  | 防止单帖主导 |
-| 雪球互动量基准        | 5000    | metrics.py  | 热度满分基准（2026-09 由 2000 上调） |
+| 雪球互动量基准        | 5000    | metrics.py  | 热度满分基准 |
 | 雪球关注量基准        | 500000  | metrics.py  | 热度满分基准 |
 | 股吧排名基准         | 5500    | settings.py | 热度对数基准 |
 
-### 13.3 周期模型阈值
-
-| 阈值     | 值       | 说明                  |
-| ------ | ------- | ------------------- |
-| 情绪极度乐观 | ≥ 70    | \_sentiment\_level  |
-| 情绪偏多   | ≥ 55    | \_sentiment\_level  |
-| 情绪中性   | ≥ 45    | \_sentiment\_level  |
-| 情绪偏空   | ≥ 30    | \_sentiment\_level  |
-| 情绪极度悲观 | < 30    | \_sentiment\_level  |
-| 热度过热   | ≥ 75    | \_heat\_level       |
-| 热度活跃   | ≥ 50    | \_heat\_level       |
-| 热度适中   | ≥ 25    | \_heat\_level       |
-| 热度低迷   | < 25    | \_heat\_level       |
-| 分歧大    | ≥ 0.65  | \_divergence\_level |
-| 分歧适中   | ≥ 0.35  | \_divergence\_level |
-| 分歧一致   | < 0.35  | \_divergence\_level |
-| 趋势上升   | > 0.05  | \_trend\_arrow      |
-| 趋势下降   | < -0.05 | \_trend\_arrow      |
-| 置信度上限  | 0.95    | \_calc\_confidence  |
-| 置信度下限  | 0.1     | \_calc\_confidence  |
-
-### 13.4 置信度权重
-
-| 因子    | 权重  | 说明             | <br />         | <br /> | <br />      | <br /> |
-| ----- | --- | -------------- | -------------- | ------ | ----------- | ------ |
-| 情绪极端度 | 0.3 | <br />         | sentiment - 50 | / 50   | <br />      | <br /> |
-| 热度极端度 | 0.3 | heat / 100     | <br />         | <br /> | <br />      | <br /> |
-| 趋势强度  | 0.2 | (              | sent\_trend    | +      | heat\_trend | ) / 2  |
-| 一致性因子 | 0.2 | 1 - divergence | <br />         | <br /> | <br />      | <br /> |
-
-### 13.5 历史数据保留
+### 12.3 历史数据保留
 
 | 数据      | 保留天数  | 文件                                        |
 | ------- | ----- | ----------------------------------------- |
-| 市场级历史   | 90 条  | history.json                              |
-| 自选股历史   | 90 条  | watchlist\_history.json                   |
-| 聚合数据    | 不自动清理 | guba\_data\_*.json / xueqiu\_data\_*.json |
-| 原始帖子    | 不自动清理 | _raw\_posts_.json                         |
-| CSV 导出  | 不自动清理 | _posts_.csv                               |
-| HTML 报告 | 不自动清理 | _report_.html                             |
+| 自选股历史   | 180 条  | watchlist\_history.json                   |
+| 大盘UV热度 | 180 天 | market\_heat.json                         |
+| 聚合数据    | 不自动清理 | guba\_wl\_data\_*.json / xueqiu\_wl\_data\_*.json |
+| 原始帖子    | 不自动清理 | \*\_wl\_raw\_posts\_*.json                 |
+| HTML 报告 | 不自动清理 | watchlist\_report\_*.html                  |
 
 ***
 
-## 14. 定时执行模块
+## 13. 定时执行模块
 
-### 14.1 架构设计
+### 13.1 架构设计
 
 系统通过 **Windows 任务计划程序 + PowerShell 脚本** 实现自动定时运行，无需常驻 Python 进程。
 
@@ -1293,17 +892,17 @@ trend < -0.05 → ↓
 | 任务管理 | `manage_schedule.ps1` | 创建/删除/查看/测试 Windows 计划任务 |
 | 休市日配置 | `config/holidays.json` | 节假日 + 调休补班日，每年手动更新 |
 
-### 14.2 每日执行计划
+### 13.2 每日执行计划
 
 | 时间 | 任务名 | 模式 | 说明 |
 | --- | --- | --- | --- |
 | 12:00 | RetailSentiment\_CollectMidday | `--collect-only` | 午盘采集帖子（增量合并） |
 | 15:30 | RetailSentiment\_CollectClose | `--collect-only` | 收盘采集帖子（增量合并） |
-| 16:00 | RetailSentiment\_Report | `--report-only` | 生成三份日报（股吧市场/雪球市场/自选股） |
+| 16:00 | RetailSentiment\_Report | `--report-only` | 生成自选股日报 |
 
 > 一天内两次 `--collect-only` 利用增量合并机制，采集到更多盘中和尾盘帖子。也可简化为单次全量运行 `python main.py`。
 
-### 14.3 交易日历判断逻辑
+### 13.3 交易日历判断逻辑
 
 ```
 1. 检查当前日期是否在 workdays 列表（调休补班日）→ 是 → 交易日
@@ -1312,15 +911,15 @@ trend < -0.05 → ↓
 4. 否则 → 交易日
 ```
 
-### 14.4 holidays.json 结构
+### 13.4 holidays.json 结构
 
 ```json
 {
   "holidays": {
-    "2026": ["2026-01-01", "2026-02-16", ...]
+    "2026": ["2026-01-01", "2026-02-16", "..."]
   },
   "workdays": {
-    "2026": ["2026-02-14", "2026-04-26", ...]
+    "2026": ["2026-02-14", "2026-04-26", "..."]
   }
 }
 ```
@@ -1328,7 +927,7 @@ trend < -0.05 → ↓
 - `holidays`：休市日（含工作日节假日，不含周末——周末自动跳过）
 - `workdays`：调休补班日（周末但开市，优先级最高）
 
-### 14.5 日志
+### 13.5 日志
 
 日志文件按日期存储在 `logs/` 目录：
 
@@ -1338,7 +937,7 @@ trend < -0.05 → ↓
 | `stdout_YYYYMMDD.log` | Python 标准输出 |
 | `stderr_YYYYMMDD.log` | Python 错误输出 |
 
-### 14.6 管理命令
+### 13.6 管理命令
 
 ```powershell
 .\manage_schedule.ps1 -Action create   # 创建3个计划任务（需管理员权限）
@@ -1350,4 +949,3 @@ trend < -0.05 → ↓
 ***
 
 > **文档结束**。如有疑问，可对照 `README.md`（快速上手）和源代码查看实现细节。
-

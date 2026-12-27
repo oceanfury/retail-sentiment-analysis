@@ -23,7 +23,6 @@ from config.settings import XUEQIU_COOKIE, XUEQIU_POST_COUNT
 # 新增配置项用 getattr 兜底，兼容未更新的本地 settings.py
 XUEQIU_PAGE_SIZE = getattr(_settings, "XUEQIU_PAGE_SIZE", 20)          # 服务端单页硬上限
 XUEQIU_MAX_PAGES = getattr(_settings, "XUEQIU_MAX_PAGES", 2)           # 自选股翻页上限
-XUEQIU_HOT_MAX_PAGES = getattr(_settings, "XUEQIU_HOT_MAX_PAGES", 1)   # 热股翻页上限
 XUEQIU_BACKFILL_MAX_PAGES = getattr(_settings, "XUEQIU_BACKFILL_MAX_PAGES", 6)  # 按日期补采的翻页上限
 XUEQIU_RATE_LIMIT_MAX_REQUESTS = getattr(_settings, "XUEQIU_RATE_LIMIT_MAX_REQUESTS", 4)
 XUEQIU_RATE_LIMIT_WINDOW = getattr(_settings, "XUEQIU_RATE_LIMIT_WINDOW", 30.0)
@@ -228,77 +227,6 @@ def close_browser():
     global _collect_deadline, _current_interval
     _collect_deadline = None
     _current_interval = XUEQIU_MIN_REQUEST_INTERVAL
-
-
-def get_hot_stocks_from_xueqiu(count: int = 30) -> List[Dict]:
-    """
-    从雪球热股榜获取沪深24小时最热股票
-
-    Args:
-        count: 获取数量
-
-    Returns:
-        list of dict: 股票列表（与 hot_stocks.py 格式一致）
-    """
-    if not XUEQIU_COOKIE.get("xq_a_token"):
-        print("  [WARN] 雪球 Cookie 未配置，无法获取热股榜")
-        return []
-
-    if not _check_playwright():
-        print("  [WARN] Playwright 未安装")
-        return []
-
-    try:
-        page = _get_browser_and_page()
-        api_url = f"https://stock.xueqiu.com/v5/stock/hot_stock/list.json?page=1&size={count}&_type=22&type=22&include=1"
-
-        # 热股榜走 stock.xueqiu.com，与行情接口共用同一 IP 配额，需计入账本
-        _wait_for_slot()
-        resp = page.request.get(api_url, headers={
-            "Referer": "https://xueqiu.com/",
-            "Accept": "application/json, text/plain, */*",
-        }, timeout=15000)
-
-        if resp.status != 200:
-            print(f"  雪球热股 API 返回 {resp.status}")
-            return []
-
-        data = resp.json()
-        items = data.get("data", {}).get("items", [])
-
-        stocks = []
-        for item in items:
-            code = item.get("code", "")
-            name = item.get("name", "")
-            if not code or not name:
-                continue
-
-            # 雪球返回的 code 已经是带前缀的格式（如 SZ300413）
-            symbol = code[2:] if len(code) > 2 else code
-            exchange = "sh" if code.startswith("SH") else "sz"
-
-            stocks.append({
-                "code": code,
-                "symbol": symbol,
-                "name": name,
-                "price": float(item.get("current", 0) or 0),
-                "change_percent": float(item.get("percent", 0) or 0),
-                "change_amount": float(item.get("chg", 0) or 0),
-                "volume": 0,
-                "amount": 0,
-                "turnover_rate": 0,
-                "pe_ratio": 0,
-                "market_cap": 0,
-                "exchange": exchange,
-                "xueqiu_heat": float(item.get("value", 0) or 0),
-            })
-
-        print(f"  ✓ 获取雪球热股榜 TOP{len(stocks)}")
-        return stocks
-
-    except Exception as e:
-        print(f"  [ERROR] 雪球热股榜获取失败: {e}")
-        return []
 
 
 def _build_page_url(symbol: str, page: int, page_size: int) -> str:

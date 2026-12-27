@@ -18,14 +18,6 @@ REPORT_DIR = DATA_DIR / "reports"
 for d in [DATA_DIR, RAW_DATA_DIR, REPORT_DIR]:
     d.mkdir(parents=True, exist_ok=True)
 
-# ============== 热门股票配置 ==============
-# 涨幅榜抓取数量
-HOT_STOCKS_COUNT = 20
-# 市场类型：沪深A股（排除北交所新股）
-HOT_STOCKS_MARKET = "hs_a"
-# 排除的股票代码前缀（北交所 4/8 开头）
-EXCLUDE_CODE_PREFIXES = ["4", "8", "92"]
-
 # ============== 股吧爬虫配置 ==============
 # 每只股票抓取页数
 GUBA_PAGE_COUNT = 5
@@ -46,8 +38,6 @@ XUEQIU_POST_COUNT = 30
 XUEQIU_PAGE_SIZE = 20
 # 自选股单只翻页上限
 XUEQIU_MAX_PAGES = 2
-# 热股单只翻页上限（热股帖子只喂市场级聚合指标，1 页够用）
-XUEQIU_HOT_MAX_PAGES = 1
 # 按日期补采历史数据时的翻页上限。历史日期要往后翻很多页才够得着，
 # 但上限不能盲目调高——雪球按 IP 限流，页数直接换算成等待时间。
 # 实际通常在翻到「整页都早于目标日」时就提前停止，用不到这个上限。
@@ -72,9 +62,6 @@ XUEQIU_PAGE_RENDER_WAIT = 5.0           # 个股页导航后等待渲染（秒�
 # ============== 情绪分析配置 ==============
 # 情感词典路径
 SENTIMENT_DICT_PATH = BASE_DIR / "config" / "sentiment_dict.json"
-
-# ============== 报告配置 ==============
-REPORT_TEMPLATE = "report.html"
 
 # ============== 雪球个股热度配置 ==============
 # 热度公式：互动量(70%) + 关注量(30%)，对数缩放

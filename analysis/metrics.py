@@ -14,7 +14,7 @@ from config.settings import (
 
 
 def calculate_stock_metrics(posts: List[Dict], stock_code: str, stock_name: str,
-                            xueqiu_heat: float = 0, guba_rank: int = 0,
+                            guba_rank: int = 0,
                             weighted: bool = True, follow_count: int = 0) -> Dict:
     """
     计算单只股票的情绪指标
@@ -23,8 +23,7 @@ def calculate_stock_metrics(posts: List[Dict], stock_code: str, stock_name: str,
         posts: 该股票的帖子列表（已带情绪分析结果）
         stock_code: 股票代码
         stock_name: 股票名称
-        xueqiu_heat: 雪球热度值（平台原生，目前已弃用）
-        guba_rank: 股吧人气排名
+        guba_rank: 股吧人气排名（0 表示未抓到，热度记为不可用）
         weighted: 是否使用互动量加权计算情绪分数（默认加权）
         follow_count: 雪球关注量（股票页面抓取）
 
@@ -38,6 +37,7 @@ def calculate_stock_metrics(posts: List[Dict], stock_code: str, stock_name: str,
             "total_posts": 0,
             "sentiment_index": 50.0,
             "heat_score": 0.0,
+            "heat_unavailable": False,
             "divergence": 0.5,
             "positive_count": 0,
             "negative_count": 0,
@@ -128,9 +128,19 @@ def calculate_stock_metrics(posts: List[Dict], stock_code: str, stock_name: str,
     sentiment_index = (avg_score + 1) * 50
     sentiment_index = max(0, min(100, sentiment_index))
 
-    # 热度评分：股吧用排名，雪球用互动量+关注量
-    heat_score = _calculate_heat_v2(xueqiu_heat, guba_rank, posts, total_interactions,
-                                     follow_count)
+    # 热度评分：股吧用人气排名，雪球用互动量+关注量
+    if weighted:
+        # 雪球：互动量(70%) + 关注量(30%)，对数缩放
+        heat_score = _calculate_heat(posts, total_interactions, follow_count)
+        heat_unavailable = False
+    else:
+        # 股吧：人气排名；排名缺失时热度不可用（不再用雪球公式兜底）
+        if guba_rank > 0:
+            heat_score = _guba_rank_heat(guba_rank)
+            heat_unavailable = False
+        else:
+            heat_score = 0.0
+            heat_unavailable = True
 
     # 分歧度：看多和看空的比例差异
     if pos_count + neg_count > 0:
@@ -164,33 +174,19 @@ def calculate_stock_metrics(posts: List[Dict], stock_code: str, stock_name: str,
         "total_interactions": round(total_interactions, 0),
         "follow_count": follow_count,
         "guba_rank": guba_rank,
+        "heat_unavailable": heat_unavailable,
         "source_breakdown": dict(source_breakdown),
     }
 
 
-def _calculate_heat_v2(xueqiu_heat: float, guba_rank: int,
-                        posts: List[Dict], total_interactions: float,
-                        follow_count: int = 0) -> float:
+def _guba_rank_heat(guba_rank: int) -> float:
     """
-    计算热度评分（0-100）
-    股吧用排名对数缩放，雪球用互动量+关注量对数缩放
+    股吧人气排名 → 热度评分（0-100）
+
+    排名幂函数缩放：第1名=满分，第GUBA_RANK_MAX名=0分。
+    使用指数0.3，衰减比log10慢，避免中后段排名热度偏低。
     """
-    import math
-
-    has_guba = guba_rank > 0
-
-    # 股吧排名幂函数缩放：第1名=满分，第GUBA_RANK_MAX名=0分
-    # 使用指数0.3，衰减比log10慢，避免中后段排名热度偏低
-    def guba_norm(max_score):
-        if guba_rank > 0:
-            return max(0, (1 - (guba_rank - 1) ** 0.3 / GUBA_RANK_MAX ** 0.3) * max_score)
-        return 0
-
-    if has_guba:
-        return guba_norm(100)
-
-    # 雪球：互动量+关注量
-    return _calculate_heat(posts, total_interactions, follow_count)
+    return max(0, (1 - (guba_rank - 1) ** 0.3 / GUBA_RANK_MAX ** 0.3) * 100)
 
 
 def _calculate_heat(posts: List[Dict], total_interactions: float,
@@ -225,75 +221,6 @@ def _calculate_heat(posts: List[Dict], total_interactions: float,
         follow_score = 0
 
     return interaction_score + follow_score
-
-
-def calculate_market_overview(stock_metrics: List[Dict], all_posts: List[Dict],
-                               market_heat: Dict = None) -> Dict:
-    """
-    计算市场整体情绪概览
-
-    Args:
-        stock_metrics: 各股票的情绪指标
-        all_posts: 所有帖子
-        market_heat: 可选的大盘热度数据（来自外部数据源，如UV指数）
-            {"heat_score": float, "uv_index": float, "is_provisional": bool, "source": str}
-
-    Returns:
-        dict: 市场概览
-    """
-    if not stock_metrics:
-        return {
-            "overall_sentiment": 50.0,
-            "overall_heat": 0.0,
-            "total_posts": 0,
-            "total_stocks": 0,
-            "bullish_ratio": 0.0,
-            "bearish_ratio": 0.0,
-            "heat_is_provisional": False,
-            "heat_source": "internal",
-            "heat_uv_index": 0,
-        }
-
-    total_posts = sum(m["total_posts"] for m in stock_metrics)
-
-    # 整体情绪：按热度加权
-    total_heat = sum(m["heat_score"] for m in stock_metrics)
-    if total_heat > 0:
-        weighted_sentiment = sum(
-            m["sentiment_index"] * m["heat_score"] for m in stock_metrics
-        ) / total_heat
-    else:
-        weighted_sentiment = sum(m["sentiment_index"] for m in stock_metrics) / len(stock_metrics)
-
-    # 看多/看空股票比例
-    bullish_stocks = sum(1 for m in stock_metrics if m["sentiment_index"] > 50)
-    bearish_stocks = sum(1 for m in stock_metrics if m["sentiment_index"] <= 50)
-
-    # 整体热度：如果有外部大盘热度数据则使用，否则用个股热度均值
-    if market_heat and market_heat.get("heat_score", 0) > 0:
-        overall_heat = round(market_heat["heat_score"], 1)
-        heat_is_provisional = market_heat.get("is_provisional", False)
-        heat_source = market_heat.get("source", "external")
-        heat_uv_index = market_heat.get("uv_index", 0)
-    else:
-        overall_heat = round(sum(m["heat_score"] for m in stock_metrics) / len(stock_metrics), 1)
-        heat_is_provisional = False
-        heat_source = "internal"
-        heat_uv_index = 0
-
-    return {
-        "overall_sentiment": round(weighted_sentiment, 2),
-        "overall_heat": overall_heat,
-        "total_posts": total_posts,
-        "total_stocks": len(stock_metrics),
-        "bullish_ratio": round(bullish_stocks / max(len(stock_metrics), 1), 4),
-        "bearish_ratio": round(bearish_stocks / max(len(stock_metrics), 1), 4),
-        "bullish_count": bullish_stocks,
-        "bearish_count": bearish_stocks,
-        "heat_is_provisional": heat_is_provisional,
-        "heat_source": heat_source,
-        "heat_uv_index": heat_uv_index,
-    }
 
 
 if __name__ == "__main__":
